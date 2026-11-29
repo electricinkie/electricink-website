@@ -273,39 +273,30 @@
   },
   "medical-bibs": {
     "id": "medical-bibs",
-    "name": "Black Medical Bibs",
+    "name": "Black Laminated Bibs",
     "category": "Accessories",
     "subcategory": "Hygiene & Protection",
-    "description": "Disposable waterproof medical bibs with an absorbent layer, sterilized with ethylene oxide and Beta/Gamma rays for safe professional use.",
+    "description": "Premium 3-ply black laminated bibs, waterproof and absorbent. A hygienic disposable work surface for tattooing and micropigmentation. Pack of 50 units.",
     "features": [
+      "3-ply laminated",
       "Waterproof and absorbent",
-      "Sterilized for professional use",
       "Disposable single-use",
-      "Ideal for medical and tattoo settings"
+      "Ideal for tattooing and micropigmentation"
     ],
     "stripe": {
       "productId": "prod_Tkt0XymbQwrzqj",
       "priceId": "price_1SnNEiAiq7NBxfpwiednGFMW"
     },
-    "price": 11.0,
-    "size": "Pack options",
+    "price": 7.0,
+    "size": "50 units",
     "variants": [
       {
-        "id": "bibs-100",
-        "label": "100 units",
+        "id": "bibs-50",
+        "label": "50 units",
         "quantity": 1,
-        "price": 11.0,
+        "price": 7.0,
         "priceId": "price_1SnNEiAiq7NBxfpwiednGFMW",
         "stripe_price_id": "price_1SnNEiAiq7NBxfpwiednGFMW",
-        "image": "/images/products/accessories/black-medical-bibs.webp"
-      },
-      {
-        "id": "bibs-500",
-        "label": "500 units",
-        "quantity": 1,
-        "price": 26.0,
-        "priceId": "price_1SnNEiAiq7NBxfpwp7bxikIz",
-        "stripe_price_id": "price_1SnNEiAiq7NBxfpwp7bxikIz",
         "image": "/images/products/accessories/black-medical-bibs.webp"
       }
     ],
@@ -314,7 +305,7 @@
       "/images/products/accessories/black-medical-bibs.webp"
     ],
     "content": {
-      "product_details": "Sterilized with ethylene oxide and Beta/Gamma rays. Absorbent tissue with waterproof layer."
+      "product_details": "Colour: Black. Quantity: 50 units. Size: 320mm x 440mm. 3-ply, waterproof and absorbent."
     },
     "inventory": {
       "stock_quantity": 1,
@@ -322,13 +313,13 @@
       "low_stock_threshold": 5
     },
     "seo": {
-      "meta_title": "Black Medical Bibs | Electric Ink Ireland",
-      "meta_description": "Disposable black surgical drapes with absorbent tissue and waterproof polyethylene layer. Sterilized for safe professional use.... Shop Electric Ink Ireland.",
+      "meta_title": "Black Laminated Bibs | Electric Ink Ireland",
+      "meta_description": "Premium 3-ply black laminated bibs, waterproof and absorbent, 320mm x 440mm. Pack of 50 units. Shop now at Electric Ink Ireland.",
       "keywords": [
         "accessories",
         "hygiene & protection",
-        "black medical bibs",
-        "medical bibs",
+        "black laminated bibs",
+        "tattoo bibs",
         "disposable"
       ]
     },
