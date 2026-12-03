@@ -8,14 +8,11 @@ conta de cliente estão desativados: account.html só abre com ?reset=
 (senão redireciona para /), loyalty.html redireciona sempre para /, e o
 código continua no repo à espera de remoção.
 
-## Regras de trabalho — NUNCA VIOLAR
-- Ler SEMPRE o ficheiro completo antes de qualquer alteração
-- Uma mudança cirúrgica por prompt — find → replace exacto
-- Nunca misturar este repo com o electricink-internal no mesmo prompt
-- Nunca inventar nomes de funções, variáveis ou endpoints
-- Descrever o problema com evidência do código antes de propor fix
-- Nunca rewrites de arquitectura — só fixes cirúrgicos
-- Identificar falsos positivos antes de gerar prompts de audit
+## Regras de trabalho
+- Ler o ficheiro completo antes de o alterar; descrever o problema com evidência antes do fix
+- Uma mudança cirúrgica por pedido; sem rewrites de arquitetura
+- Não inventar nomes de funções, variáveis ou endpoints
+- Sem git add, commit nem push; nunca abrir .env* nem imprimir segredos
 
 ## Stack
 - Vercel (frontend estático + serverless API routes)
@@ -40,7 +37,7 @@ código continua no repo à espera de remoção.
   funções serverless do plano Vercel) — cada rota em api/*.js define o
   seu próprio logger inline (padrão: const logger = { info: console.log,
   ... }). NUNCA fazer require('./lib/...') de dentro de api/ — causa
-  MODULE_NOT_FOUND em produção (incidente de 2026-09, ver historial).
+  MODULE_NOT_FOUND em produção (500 no catálogo e no PaymentIntent, set 2026).
   Qualquer código partilhado entre funções serverless deve viver em /lib
   na raiz do repositório, fora de /api.
   Exceções conhecidas: api/catalog.js e api/config.js usam console.error
@@ -59,7 +56,7 @@ código continua no repo à espera de remoção.
   Não confundir com js/constants.js, que é o usado pelo frontend
 - js/checkout.js — fluxo completo + Express Checkout
 - js/account.js — auth, loyalty, dashboard (INATIVO: account.html redireciona para /; remoção planeada)
-- js/cart-drawer.js — sem import/export, funciona com e sem type="module" (account, cart, checkout, conventions e witches-brew-photos usam type="module"; as outras páginas não). Não é obrigatório
+- js/cart-drawer.js — sem import/export; as páginas com carrinho carregam-no com ou sem type="module" (não é obrigatório)
 - js/homepage-prices.js — preços dinâmicos via /api/catalog
 - vercel.json — functions (maxDuration 30), headers (CSP) e cleanUrls; não tem rewrites
 - js/product-page.js — página de produto (catálogo, reviews, waitlist)
@@ -87,31 +84,18 @@ código continua no repo à espera de remoção.
 - stripe.confirmCardPayment com handleActions: false
 
 ### Frontend
-- Os ficheiros com import/export são ES modules; os restantes são scripts clássicos (ver Stack)
 - Nunca hardcode de chaves secretas (a chave publishable do Stripe, pk_live_, está em checkout.html e é pública por natureza)
-- cart-drawer.js: não tem import/export; funciona com ou sem type="module"
 
-## Auth flow (INATIVO: account.html redireciona para /)
-- JWT em localStorage (TOKEN_KEY = 'ei_loyalty_token')
-- Tab default: Sign in
-- ?tab=register → abre registo
-- JWT expirado → signout automático + toast
-- Email verification: NÃO implementado ainda
-
-## Fluxos críticos — testar após qualquer mudança
+## Fluxos críticos — testar após mudar
 1. Carrinho → checkout → pagamento Stripe
 2. Google Pay / Apple Pay → ev.complete → success page
-3. Cupom → aplicado correctamente no total
-4. (inativo) Login → dashboard → Catokens visíveis
-5. (inativo) Registo com referral. A UI do site mostra +250 Catokens; valores a rever
-6. (inativo) Redeem → cupom Stripe gerado no internal
-7. Webhook → idempotente (segunda chamada não duplica)
-8. Free shipping threshold → visível no carrinho
+3. Cupão aplicado correctamente no total, e igual ao catálogo
+4. Webhook idempotente (segunda chamada não duplica)
+5. Limiar de portes grátis visível no carrinho
 
 ## Endpoints do internal que o site consome
 - POST /api/sales/website — x-webhook-secret
 - GET /api/loyalty/rank-discount — NÃO é consumido (chamada comentada em api/create-payment-intent.js)
-- GET /api/loyalty/points-summary?email= — só server-side, em api/webhooks-stripe.js (x-crm-secret), em cada encomenda; alimenta o bloco de pontos do email de confirmação
 - GET /api/reviews — público
 - POST /api/reviews — público
 - GET /api/products/:id — x-crm-secret (via api/catalog.js)
@@ -127,41 +111,6 @@ código continua no repo à espera de remoção.
 - POST /api/conventions — x-webhook-secret (api/convention-apply.js)
 - POST /api/waitlist/notify-me — público (js/product-page.js)
 - /api/auth/* e /api/loyalty/* (badges, rewards, redeem, redemptions, my-orders, notifications) — js/account.js e os headers, INATIVOS; js/checkout.js também chama /api/auth/me quando existe ei_loyalty_token em localStorage
-
-## Integration check — correr após mudanças de auth
-- As páginas com carrinho carregam /js/cart-drawer.js (com ou sem type="module")
-- Todos os fetches ao internal têm o header correcto?
-- Preços no checkout batem com o catálogo?
-
-## Historial de mudanças críticas
-- 2026-03: CORS www.electricink.ie (fix Safari)
-- 2026-03: Free shipping fix — 0 || x falsy bug
-- 2026-03: cart-drawer.js type="module" obrigatório
-- 2026-03: Tab default Sign in (não Join now)
-- 2026-03: Debug ?debug=true removido
-- 2026-03: PayPal/Klarna removidos dos ícones
-- 2026-04: JWT expirado → signout + toast
-- 2026-04: Indicador força de password
-- 2026-04: homepage-prices.js — preços dinâmicos
-- 2026-04: Admin email fix — resolveCatalogItem()
-- 2026-04: cart-drawer.js type="module" em checkout + cart
-
-### 2026-09
-- Sistema de promoções: lib/promo.js (raiz do repo, fora de /api de
-  propósito — ver nota sobre api/lib/** na secção Stack), api/catalog.js
-  enriquece a resposta com promo_active/effective_price_ex, exibição nas
-  3 páginas (home, categoria, produto), carrossel de descoberta na
-  homepage entre o showcase do Ultra Pen e os Bestsellers
-- api/abandoned-cart-save.js e api/abandoned-cart-convert.js criados —
-  bridges que anexam x-webhook-secret server-side; js/checkout.js
-  restore trocado de atob(email) para token aleatório na URL;
-  api/webhooks-stripe.js: escape de customerPhone/item.name em falta
-  corrigido
-- Incidente de produção (2026-09): require('./lib/promo') dentro de
-  api/catalog.js e api/create-payment-intent.js causou 500 em ambas as
-  funções porque .vercelignore exclui api/lib/**. Revertido; lib/promo.js
-  recriado fora de /api. Regra resultante: ver linha Logger na secção
-  Stack.
 
 ## Divergências conhecidas (por corrigir, não são regras)
 - Webhook: o SDK do Resend 3.5.0 devolve { data, error } e o código lê result.id em vez de data.id; um email recusado fica no log como enviado e o emailId sai undefined. Sem retry se o POST ao internal falhar (só fica um log)
