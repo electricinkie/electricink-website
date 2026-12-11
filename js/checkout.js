@@ -215,6 +215,9 @@ window.appliedDiscount = 0;
     
     // Setup discount toggle
     setupDiscountToggle();
+
+    // Fill the discount field with the code saved in the cart (not applied)
+    prefillSavedCoupon();
     
     // Setup form handler
     setupFormHandler();
@@ -388,7 +391,13 @@ window.appliedDiscount = 0;
     if (elements.summaryTotal) {
       elements.summaryTotal.textContent = `€${totals.total.toFixed(2)}`;
     }
-    
+
+    // Pay button mirrors the summary total (display only; the server charges its own total).
+    // Leave the "Payment Unavailable" state untouched.
+    if (elements.buttonText && elements.buttonText.textContent !== 'Payment Unavailable') {
+      elements.buttonText.textContent = `Pay €${totals.total.toFixed(2)}`;
+    }
+
     // Update discount if element exists
     const discountElement = document.getElementById('summaryDiscount');
     const discountLine = document.getElementById('discountLine');
@@ -572,7 +581,7 @@ window.appliedDiscount = 0;
 
         // Add standard if available
         if (baseOptions.some(o => o.id === 'standard')) {
-          shippingOptions.push({ id: 'standard', label: 'An Post Express (usually 1-3 business days)', detail: 'Tracked, Ireland-wide delivery', amount: 1300 });
+          shippingOptions.push({ id: 'standard', label: 'An Post Express (1-3 working days)', detail: 'Tracked, Ireland-wide delivery', amount: 1300 });
         }
 
         // Add Same-Day only if baseOptions includes it and address qualifies
@@ -736,6 +745,7 @@ window.appliedDiscount = 0;
 
           localStorage.setItem('electricink_last_order', JSON.stringify(orderInfo));
           localStorage.removeItem('electricink_cart');
+          localStorage.removeItem('electricink_saved_coupon');
 
           if (typeof fbq === 'function') {
             fbq('track', 'Purchase', {
@@ -948,7 +958,7 @@ window.appliedDiscount = 0;
   function getAvailableShippingOptions(subtotal) {
     const standardAmount = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : 1300;
     const allOptions = [
-      { id: 'standard', label: 'An Post Express (usually 1-3 business days)', detail: subtotal >= FREE_SHIPPING_THRESHOLD ? `Free delivery on orders over €${FREE_SHIPPING_THRESHOLD} (incl. VAT) — Ireland-wide` : 'Tracked, Ireland-wide delivery', amount: standardAmount },
+      { id: 'standard', label: 'An Post Express (1-3 working days)', detail: subtotal >= FREE_SHIPPING_THRESHOLD ? `Free delivery on orders over €${FREE_SHIPPING_THRESHOLD} (incl. VAT) — Ireland-wide` : 'Tracked, Ireland-wide delivery', amount: standardAmount },
       { id: 'same-day', label: 'Same-Day Delivery (Order by 2PM)', detail: 'Dublin Central (D01-D08)', amount: 1499 },
       { id: 'pickup', label: 'Store Pickup', detail: 'FREE - Collect from our Dublin location', amount: 0 }
     ];
@@ -1147,6 +1157,28 @@ window.appliedDiscount = 0;
     });
   }
   
+  /**
+   * Fill #discountCode with the code saved in the cart page. Fill only: it does not call
+   * /api/validate-coupon and never sets window.appliedCoupon / window.appliedDiscount.
+   * The customer presses Apply, which validates as always; the server still decides the price.
+   */
+  function prefillSavedCoupon() {
+    try {
+      const discountInput = document.getElementById('discountCode');
+      const discountInputWrapper = document.getElementById('discountInputWrapper');
+      const discountToggle = document.getElementById('discountToggle');
+      if (!discountInput || !discountInputWrapper) return;
+      const saved = String(localStorage.getItem('electricink_saved_coupon') || '')
+        .toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
+      if (!saved || discountInput.value) return;
+      discountInput.value = saved;
+      discountInputWrapper.style.display = 'flex';
+      if (discountToggle) discountToggle.style.display = 'none';
+    } catch (error) {
+      console.error('Error loading saved coupon:', error);
+    }
+  }
+
   function calculateSubtotal() {
     return cart.reduce((sum, item) => sum + ((item.price || 0) * (item.quantity || 0)), 0);
   }
@@ -1802,6 +1834,7 @@ window.appliedDiscount = 0;
     // Clear cart
     try {
       localStorage.removeItem('electricink_cart');
+      localStorage.removeItem('electricink_saved_coupon');
       if (window.cart && typeof window.cart.updateCartCount === 'function') {
         window.cart.updateCartCount();
       }
