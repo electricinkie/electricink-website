@@ -2,6 +2,7 @@ const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY, { apiVersion: '2
 const captureException = (err, ctx) => { console.error('[sentry-stub]', err && err.message, ctx); };
 const { z } = require('zod');
 const logger = { info: console.log, warn: console.warn, error: console.error, debug: console.log };
+const { resolveCoupon } = require('../lib/coupon');
 
 // Conditional debug logging helper
 const debug = process.env.NODE_ENV === 'development' 
@@ -403,7 +404,7 @@ async function validateAndCalculateTotal(cartItems, shippingAddress = {}, coupon
   // VALIDATE AND APPLY DISCOUNT (server-side verification)
   // ═══════════════════════════════════════════════════════════════
   let discount = null;
-  // Code as resolved by Stripe (promotion code or coupon id), never the raw client input.
+  // Code as resolved by Stripe (promotion code), never the raw client input.
   let validatedCouponCode = '';
   if (campaignExtraCents > 0) {
     discount = campaignExtraCents / 100;
@@ -411,86 +412,19 @@ async function validateAndCalculateTotal(cartItems, shippingAddress = {}, coupon
   }
 
   if (couponCode && Number(clientDiscount) > 0 && !campaignWindowOpen) {
-    try {
-      // Try promotion code first
-      const promotions = await stripe.promotionCodes.list({
-        code: String(couponCode).toUpperCase(),
-        active: true,
-        limit: 1
-      });
-
-      let coupon = null;
-      let promoCode = null;
-      if (promotions && promotions.data && promotions.data.length > 0) {
-        promoCode = promotions.data[0];
-        coupon = promoCode.coupon;
-      } else {
-        try {
-          coupon = await stripe.coupons.retrieve(couponCode);
-        } catch (err) {
-          // coupon not found
-          coupon = null;
-        }
-      }
-
-      if (coupon) {
-        const _upperCode = String(couponCode).toUpperCase();
-        validatedCouponCode = promoCode ? promoCode.code : coupon.id;
-        let couponRejected = false;
-        if (!coupon.valid || (coupon.redeem_by && Date.now() / 1000 > coupon.redeem_by)) {
-          logger.warn('Coupon rejected: expired or invalid', { code: _upperCode });
-          couponRejected = true;
-        }
-        if (!couponRejected && coupon.max_redemptions && coupon.times_redeemed >= coupon.max_redemptions) {
-          logger.warn('Coupon rejected: max redemptions reached', { code: _upperCode });
-          couponRejected = true;
-        }
-        if (!couponRejected && promoCode && promoCode.metadata && promoCode.metadata.restricted_email) {
-          const _restrictedEmail = promoCode.metadata.restricted_email.toLowerCase().trim();
-          if ((customerEmail || '').toLowerCase().trim() !== _restrictedEmail) {
-            logger.warn('Coupon rejected: email restriction failed', { code: _upperCode });
-            couponRejected = true;
-          }
-        }
-        if (couponRejected) {
-          discount = 0;
-        }
-
-        // Optional first-order check via coupon metadata
-        const firstOrderOnly = coupon.metadata && coupon.metadata.first_order_only === 'true';
-        if (firstOrderOnly && customerEmail) {
-          try {
-            const INTERNAL_URL = process.env.INTERNAL_API_URL || 'https://ei-internal-production.up.railway.app';
-            const checkRes = await fetch(
-              `${INTERNAL_URL}/api/sales/website/has-orders?email=${encodeURIComponent(customerEmail)}`,
-              {
-                headers: { 'x-webhook-secret': process.env.INTERNAL_WEBHOOK_SECRET || '' },
-                signal: AbortSignal.timeout(3000)
-              }
-            );
-            if (checkRes.ok) {
-              const checkData = await checkRes.json();
-              if (checkData.has_orders) discount = 0;
-            }
-          } catch (err) {
-            logger.warn('First-order check failed', err && err.message);
-          }
-        }
-
-        // Calculate discount amount based on coupon
-        if (discount === null || discount === undefined) {
-          if (coupon.percent_off) {
-            discount = subtotal * (coupon.percent_off / 100);
-          } else if (coupon.amount_off) {
-            discount = (coupon.amount_off || 0) / 100; // amount_off in cents
-          }
-          // Clamp, then round to cents the same way validate-coupon does
-          discount = Number(Math.min(Number(discount || 0), subtotal).toFixed(2));
-        }
-      }
-    } catch (err) {
-      logger.warn('Coupon validation error', err && err.message);
+    // Same rules as validate-coupon (lib/coupon.js). Any failure = normal price.
+    const couponResult = await resolveCoupon({ stripe, code: couponCode, email: customerEmail, subtotal });
+    if (couponResult.ok) {
+      discount = couponResult.discount;
+      validatedCouponCode = couponResult.promoCode.code;
+    } else {
       discount = 0;
+      logger.warn('Coupon rejected', {
+        code: String(couponCode).trim().toUpperCase(),
+        reason: couponResult.reason,
+        step: couponResult.step,
+        error: couponResult.error
+      });
     }
   }
 
@@ -678,12 +612,15 @@ module.exports = async function handler(req, res) {
     // Improved error handling
     try {
       const crypto = require('crypto');
+      // The email recorded on the sale (PaymentIntent metadata, read by the webhook):
+      // coupon rules are checked against this same one.
+      const buyerEmail = (req.body.metadata && (req.body.metadata.customer_email || req.body.metadata.email)) || '';
       const totals = await validateAndCalculateTotal(
         items,
         shippingAddress,
         req.body.couponCode || req.body.coupon || null,
         Number(req.body.discount || 0),
-        req.body.customer_email || req.body.email || (req.body.metadata && req.body.metadata.customer_email) || ''
+        buyerEmail
       );
       logger.info('Backend price validation passed', {
         subtotal: totals.subtotal,
@@ -691,20 +628,6 @@ module.exports = async function handler(req, res) {
         vat: totals.vat,
         total: totals.total
       });
-
-      // Gera hash único baseado nos itens + shipping + timestamp arredondado (5 min)
-      const cartHash = crypto
-        .createHash('sha256')
-        .update(JSON.stringify({
-          items: items.map(i => ({ id: i.id, qty: i.quantity })),
-          shipping: shippingAddress?.method,
-          coupon: req.body.couponCode || req.body.coupon || '',
-          total: totals.total,
-          timestamp: Math.floor(Date.now() / 300000) // 5 minutos
-        }))
-        .digest('hex');
-      const emailHash = crypto.createHash('sha256').update(req.body.customer_email || req.body.email || (metadata && metadata.customer_email) || 'guest').digest('hex').substring(0, 8);
-      const idempotencyKey = `pi_${emailHash}_${cartHash}`;
 
       // Build a sanitized metadata object (whitelist) to avoid client-side injection
       const incomingMetadata = req.body.metadata || {};
@@ -739,7 +662,7 @@ module.exports = async function handler(req, res) {
 
       const metadataSanitized = {
         // allow only minimal, non-sensitive fields from client
-        customer_email: incomingMetadata.customer_email || incomingMetadata.email || '',
+        customer_email: buyerEmail,
         customer_name: incomingMetadata.customer_name || incomingMetadata.name || '',
         // Store compact items representation — items, items_2, ... each under Stripe's 500-char value limit
         ...buildItemsMeta(items),
@@ -775,7 +698,7 @@ module.exports = async function handler(req, res) {
         throw keysErr;
       }
 
-      const paymentIntent = await stripe.paymentIntents.create({
+      const paymentIntentParams = {
         amount: Math.round(totals.total * 100), // Convert to cents
         currency: 'eur',
         // Include shipping on the PaymentIntent so webhooks can read a structured
@@ -796,7 +719,23 @@ module.exports = async function handler(req, res) {
         automatic_payment_methods: {
           enabled: true,
         },
-      }, {
+      };
+
+      // Idempotency key = hash of everything sent to Stripe + 5-minute window: the same
+      // request reuses the PaymentIntent, any changed parameter gets a new key (Stripe
+      // refuses a reused key with different parameters). Keep clocks and random values
+      // out of paymentIntentParams, or a double submit would create a second PaymentIntent.
+      const paramsHash = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({
+          params: paymentIntentParams,
+          timestamp: Math.floor(Date.now() / 300000) // 5 minutos
+        }))
+        .digest('hex');
+      const emailHash = crypto.createHash('sha256').update(buyerEmail || 'guest').digest('hex').substring(0, 8);
+      const idempotencyKey = `pi_${emailHash}_${paramsHash}`;
+
+      const paymentIntent = await stripe.paymentIntents.create(paymentIntentParams, {
         idempotencyKey: idempotencyKey
       });
 

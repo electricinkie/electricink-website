@@ -536,6 +536,9 @@ window.appliedDiscount = 0;
       debugLog('   Initial shipping:', initialShipping / 100);
       debugLog('   Initial total:', initialTotal / 100);
       
+      // Last total handed to the wallet sheet, in cents (compared with the server total before confirming)
+      let sheetTotalCents = initialTotal;
+      
       // Create Payment Request with shipping support
       const paymentRequest = stripe.paymentRequest({
         country: 'IE',
@@ -597,6 +600,7 @@ window.appliedDiscount = 0;
         debugLog('   Shipping amount:', shippingAmount / 100);
         debugLog('   New total:', newTotal / 100);
         
+        sheetTotalCents = newTotal;
         ev.updateWith({
           status: 'success',
           shippingOptions: shippingOptions,
@@ -617,7 +621,7 @@ window.appliedDiscount = 0;
         let shippingAmount = selectedOption.amount;
         
         // Apply free shipping threshold
-        if (qualifiesForFreeShipping) {
+        if (totals.subtotal >= FREE_SHIPPING_THRESHOLD) {
           shippingAmount = 0;
         }
         
@@ -627,6 +631,7 @@ window.appliedDiscount = 0;
         debugLog('   Shipping amount:', shippingAmount / 100);
         debugLog('   New total:', newTotal / 100);
         
+        sheetTotalCents = newTotal;
         ev.updateWith({
           status: 'success',
           total: {
@@ -649,6 +654,17 @@ window.appliedDiscount = 0;
             height: '48px',
           },
         },
+      });
+
+      // The sheet keeps the amounts it was last given: refresh them with the on-screen totals
+      // (coupon, server values) every time the button is pressed. update() must be synchronous here.
+      prButton.on('click', () => {
+        const shippingOptions = getAvailableShippingOptions(totals.subtotal);
+        sheetTotalCents = Math.round((totals.subtotal - (totals.discount || 0) + (shippingOptions[0].amount / 100)) * 100);
+        paymentRequest.update({
+          total: { label: 'Electric Ink', amount: sheetTotalCents },
+          shippingOptions: shippingOptions,
+        });
       });
 
       debugLog('✅ Payment Request created, checking availability...');
@@ -778,6 +794,12 @@ window.appliedDiscount = 0;
             // Same-day refused by the server: close the sheet without charging
             const _requestedExpressMethod = ev.shippingOption && ev.shippingOption.id ? ev.shippingOption.id : shippingMethod;
             if (sameDayWasDowngraded(_requestedExpressMethod)) {
+              ev.complete('fail');
+              return;
+            }
+
+            // Server total differs from what the sheet showed: close the sheet without charging
+            if (serverTotalChanged(sheetTotalCents)) {
               ev.complete('fail');
               return;
             }

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// End-to-end totals tests for api/create-payment-intent.js (real handler, simulated
-// Stripe, simulated internal catalog, simulated Date.now). No network, no keys.
+// End-to-end totals tests for api/create-payment-intent.js and the coupon rules shared
+// with api/validate-coupon.js (real handlers, simulated Stripe, simulated internal,
+// simulated Date.now). No network, no keys.
 // Run: node scripts/test-totals.js
 'use strict';
 const assert = require('assert');
@@ -9,6 +10,7 @@ const Module = require('module');
 
 const ROOT = path.join(__dirname, '..');
 const HANDLER_PATH = require.resolve(path.join(ROOT, 'api', 'create-payment-intent.js'));
+const COUPON_HANDLER_PATH = require.resolve(path.join(ROOT, 'api', 'validate-coupon.js'));
 const CAMPAIGN_CONFIG = require(path.join(ROOT, 'campaign.config.json'));
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const cappedConfig = () => {
@@ -45,7 +47,11 @@ const BEFORE = Date.parse('2026-11-20T12:00:00Z'); // before startsAt 2026-11-27
 const OPEN = Date.parse('2026-11-28T12:00:00Z');   // inside the window
 
 // ── Simulated Stripe (require('stripe') returns this factory) ──
-const stripeCalls = { create: [], promoList: 0, couponRetrieve: 0 };
+const stripeCalls = { create: [], promoList: 0, couponRetrieve: 0, customerRetrieve: 0 };
+// Per-case Stripe data: promotion codes by code, customers by id
+let promos = {};
+let customers = {};
+let stripeDown = null; // 'promotionCodes' | 'customers'
 const stripeMock = {
   paymentIntents: {
     create: async (params, opts) => {
@@ -53,8 +59,23 @@ const stripeMock = {
       return { id: 'pi_test_' + stripeCalls.create.length, client_secret: 'pi_test_secret' };
     }
   },
-  promotionCodes: { list: async () => { stripeCalls.promoList++; return { data: [] }; } },
-  coupons: { retrieve: async () => { stripeCalls.couponRetrieve++; throw new Error('No such coupon'); } }
+  promotionCodes: {
+    list: async (params) => {
+      stripeCalls.promoList++;
+      if (stripeDown === 'promotionCodes') throw Object.assign(new Error('down'), { type: 'StripeConnectionError' });
+      const found = (promos[params.code] || []).filter((p) => params.active === undefined || p.active === params.active);
+      return { data: clone(found) };
+    }
+  },
+  // A valid coupon on any id: a route that still looked coupons up by id would grant it
+  coupons: { retrieve: async (id) => { stripeCalls.couponRetrieve++; return { id, valid: true, percent_off: 50 }; } },
+  customers: {
+    retrieve: async (id) => {
+      stripeCalls.customerRetrieve++;
+      if (stripeDown === 'customers' || !customers[id]) throw Object.assign(new Error('down'), { type: 'StripeConnectionError' });
+      return clone(customers[id]);
+    }
+  }
 };
 const stripeFactory = () => stripeMock;
 
@@ -96,8 +117,12 @@ function catalog({ vaultPromo, ravenStock = 50, sumiStock = 50 }) {
 }
 let catalogRows = catalog({ vaultPromo: true });
 const fetchCalls = [];
+const HAS_ORDERS_URL = 'http://internal.test/api/sales/website/has-orders?email=';
+const answer = (body, status = 200) => async () => ({ ok: status < 300, status, json: async () => body });
+let hasOrders = answer({ has_orders: false });
 global.fetch = async (url, opts) => {
   fetchCalls.push({ url, opts });
+  if (url.indexOf(HAS_ORDERS_URL) === 0) return hasOrders();
   if (url !== 'http://internal.test/api/products') throw new Error('unexpected fetch ' + url);
   return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(catalogRows)) };
 };
@@ -113,7 +138,9 @@ function reset({ now, vaultPromo = true, fail = null, campaignConfig = cappedCon
   catalogRows = catalog({ vaultPromo, ravenStock, sumiStock });
   failRequest = fail;
   campaignConfigOverride = campaignConfig;
-  stripeCalls.create = []; stripeCalls.promoList = 0; stripeCalls.couponRetrieve = 0;
+  stripeCalls.create = []; stripeCalls.promoList = 0; stripeCalls.couponRetrieve = 0; stripeCalls.customerRetrieve = 0;
+  promos = {}; customers = {}; stripeDown = null;
+  hasOrders = answer({ has_orders: false });
   fetchCalls.length = 0;
   logs = [];
   const handler = loadHandler();
@@ -403,12 +430,12 @@ const RAVEN = 'raven-30', FINE = 'raven-fineline-240', CART = 'cartridge-box-20'
     expectOk(res, 3900);
     assert.strictEqual(totals(res).discount, 0); assert.strictEqual(totals(res).couponCode, '');
     assert.strictEqual(stripeCalls.promoList, 0); assert.strictEqual(stripeCalls.couponRetrieve, 0);
-    // Control (proves the mock is wired): before the window the coupon path runs (1 list, 1 retrieve)
+    // Control (proves the mock is wired): before the window the coupon path runs (1 list, never a coupon by id)
     h = reset({ now: BEFORE });
     res = await call(h, [[RAVEN, 2], [CART, 1]], { couponCode: 'BLACKCAT10', discount: 3.8 });
     // Unknown coupon -> no discount: 2 x 13 + 12 = 38 + 13 = 51 -> 5100
     expectOk(res, 5100);
-    assert.strictEqual(stripeCalls.promoList, 1); assert.strictEqual(stripeCalls.couponRetrieve, 1);
+    assert.strictEqual(stripeCalls.promoList, 1); assert.strictEqual(stripeCalls.couponRetrieve, 0);
   });
 
   await test('09 campaign fails to load (lib or config): normal prices, no error', async () => {
@@ -437,6 +464,218 @@ const RAVEN = 'raven-30', FINE = 'raven-fineline-240', CART = 'cartridge-box-20'
     const a = JSON.parse(md.items), b = JSON.parse(md.items_2);
     assert.strictEqual(a.length, 7); assert.strictEqual(b.length, 3);
     assert.deepStrictEqual(a.concat(b), cart.map(([id, q]) => ({ id, v: id, q })));
+  });
+
+  // ── Coupons: both routes go through lib/coupon.js ──
+  const EMAIL = 'buyer@example.test';
+  const promo = ({ coupon, ...rest } = {}) => Object.assign({
+    id: 'promo_1', code: 'SAVE', active: true, customer: null, metadata: {},
+    restrictions: { first_time_transaction: false, minimum_amount: null, minimum_amount_currency: null },
+    coupon: Object.assign({ id: 'coupon_1', valid: true, percent_off: 10, amount_off: null, metadata: {} }, coupon)
+  }, rest);
+  const firstTime = { restrictions: { first_time_transaction: true } };
+  const minimum = (cents, currency = 'eur') => ({ restrictions: { minimum_amount: cents, minimum_amount_currency: currency } });
+  const hasOrdersCalls = () => fetchCalls.filter((c) => c.url.indexOf(HAS_ORDERS_URL) === 0);
+
+  // Same promotion code and email through both routes. Cart: 10 x 12 = 120, shipping 13.
+  async function both(setup, { email = EMAIL, code = 'save' } = {}) {
+    const prepare = () => {
+      const h = reset({ now: BEFORE });
+      promos = { SAVE: [promo()] };
+      setup();
+      return h;
+    };
+    let h = prepare();
+    const pay = await call(h, [[CART, 10]], { couponCode: code, discount: 1, metadata: { customer_email: email } });
+    assert.strictEqual(pay.statusCode, 200, JSON.stringify(pay.body));
+    const payDiscount = totals(pay).discount;
+    const payCharged = amount();
+    const metadata = stripeCalls.create[0].params.metadata;
+    const payFetches = hasOrdersCalls();
+    const payLogs = logs.slice();
+
+    prepare();
+    delete require.cache[COUPON_HANDLER_PATH];
+    const check = await call(require(COUPON_HANDLER_PATH), [], { code, email, subtotal: 120 });
+
+    const granted = check.body.valid === true;
+    assert.strictEqual(payDiscount, granted ? check.body.discount : 0, 'routes disagree: ' + JSON.stringify(check.body));
+    assert.strictEqual(payCharged, Math.round((120 - payDiscount + 13) * 100), 'amount');
+    assert.strictEqual(metadata.coupon_code, granted ? 'SAVE' : '');
+    assert.strictEqual(metadata.discount_amount, payDiscount.toFixed(2));
+    assert.strictEqual(stripeCalls.couponRetrieve, 0, 'coupons are never looked up by id');
+    const allLogs = payLogs.concat(logs).join('\n').toLowerCase();
+    assert.ok(allLogs.indexOf('@example.test') === -1 && allLogs.indexOf('%40example.test') === -1, 'email in the logs');
+    return { check, discount: payDiscount, fetches: payFetches };
+  }
+  async function granted(setup, discount, opts) {
+    const r = await both(setup, opts);
+    assert.strictEqual(r.check.body.valid, true, JSON.stringify(r.check.body));
+    assert.strictEqual(r.discount, discount);
+    return r;
+  }
+  async function refused(setup, message, opts) {
+    const r = await both(setup, opts);
+    assert.strictEqual(r.check.statusCode, 200);
+    assert.deepStrictEqual(r.check.body, { valid: false, message });
+    assert.strictEqual(r.discount, 0);
+    return r;
+  }
+  const RETRY = 'Could not validate the coupon, please try again';
+  const FIRST = 'Coupon valid only for first order';
+  const NOT_YOURS = 'This coupon is not available for your email';
+
+  await test('11 coupon without restrictions: same discount and rounding on both routes', async () => {
+    const r = await granted(() => {}, 12);
+    assert.strictEqual(r.fetches.length, 0);
+    await granted(() => { promos = { SAVE: [promo({ coupon: { percent_off: 33.333 } })] }; }, 40);
+    await granted(() => { promos = { SAVE: [promo({ coupon: { percent_off: null, amount_off: 555 } })] }; }, 5.55);
+    await granted(() => { promos = { SAVE: [promo({ coupon: { percent_off: null, amount_off: 50000 } })] }; }, 120);
+  });
+
+  await test('12 first order (promotion code restriction or coupon metadata), no website orders: granted', async () => {
+    const r = await granted(() => { promos = { SAVE: [promo(firstTime)] }; }, 12, { email: '  Buyer@Example.TEST ' });
+    assert.strictEqual(r.fetches.length, 1);
+    assert.strictEqual(r.fetches[0].url, HAS_ORDERS_URL + encodeURIComponent(EMAIL));
+    await granted(() => { promos = { SAVE: [promo({ coupon: { metadata: { first_order_only: 'true' } } })] }; }, 12);
+  });
+
+  await test('13 first order with website orders: refused', async () => {
+    await refused(() => { promos = { SAVE: [promo(firstTime)] }; hasOrders = answer({ has_orders: true }); }, FIRST);
+    await refused(() => {
+      promos = { SAVE: [promo({ coupon: { metadata: { first_order_only: 'true' } } })] };
+      hasOrders = answer({ has_orders: true });
+    }, FIRST);
+  });
+
+  await test('14 first order lookup failing (throw, timeout, not ok, no boolean, bad JSON): no discount', async () => {
+    const failures = [
+      async () => { throw new TypeError('fetch failed for ' + EMAIL); },
+      async () => { throw Object.assign(new Error('aborted'), { name: 'TimeoutError' }); },
+      answer({ error: 'Unauthorized' }, 401),
+      answer({ has_orders: false }, 500),
+      answer({}),
+      answer({ has_orders: 'false' }),
+      answer(null),
+      async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad json'); } })
+    ];
+    for (const failure of failures) {
+      await refused(() => { promos = { SAVE: [promo(firstTime)] }; hasOrders = failure; }, RETRY);
+    }
+  });
+
+  await test('15 no email when the rule needs one: no discount, nothing looked up', async () => {
+    const rules = [firstTime, { metadata: { restricted_email: EMAIL } }, { customer: 'cus_1' }];
+    for (const rule of rules) {
+      for (const email of ['', '   ']) {
+        const h = reset({ now: BEFORE });
+        promos = { SAVE: [promo(rule)] };
+        const res = await call(h, [[CART, 10]], { couponCode: 'SAVE', discount: 12, metadata: { customer_email: email } });
+        expectOk(res, 13300);
+        assert.strictEqual(totals(res).discount, 0);
+        assert.strictEqual(hasOrdersCalls().length, 0);
+        assert.strictEqual(stripeCalls.customerRetrieve, 0);
+      }
+    }
+  });
+
+  await test('16 minimum amount against the subtotal: below refused, equal granted, other currency refused', async () => {
+    await granted(() => { promos = { SAVE: [promo(minimum(12000))] }; }, 12);
+    await refused(() => { promos = { SAVE: [promo(minimum(12001))] }; }, 'This coupon requires a minimum order of €120.01');
+    await refused(() => { promos = { SAVE: [promo(minimum(1000, 'gbp'))] }; }, 'This coupon is not available for this order');
+  });
+
+  await test('17 customer-specific code: only that customer email; lookup failure or deleted customer refused', async () => {
+    const forCustomer = (customer) => () => {
+      promos = { SAVE: [promo({ customer: 'cus_1' })] };
+      if (customer) customers = { cus_1: customer };
+    };
+    await granted(forCustomer({ id: 'cus_1', email: ' Buyer@Example.test' }), 12);
+    await refused(forCustomer({ id: 'cus_1', email: 'other@example.test' }), NOT_YOURS);
+    await refused(forCustomer({ id: 'cus_1', email: null }), NOT_YOURS);
+    await refused(forCustomer({ id: 'cus_1', deleted: true }), NOT_YOURS);
+    await refused(forCustomer(null), RETRY);
+  });
+
+  await test('18 coupon id without a promotion code, unknown and inactive codes: no discount', async () => {
+    await refused(() => { promos = {}; }, 'Coupon not found');
+    await refused(() => { promos = {}; }, 'Coupon not found', { code: 'coupon_1' });
+    await refused(() => { promos = { SAVE: [promo({ active: false })] }; }, 'This coupon has expired or is no longer active');
+    await granted(() => { promos = { SAVE: [promo({ active: false, id: 'promo_old' }), promo()] }; }, 12);
+  });
+
+  await test('19 validity, redemptions, restricted_email and Stripe outage still refuse on both routes', async () => {
+    const only = (rule) => () => { promos = { SAVE: [promo(rule)] }; };
+    await refused(only({ coupon: { valid: false } }), 'Coupon expired');
+    await refused(only({ coupon: { redeem_by: BEFORE / 1000 - 1 } }), 'Coupon expired');
+    await refused(only({ coupon: { max_redemptions: 2, times_redeemed: 2 } }), 'Coupon fully redeemed');
+    await refused(only({ metadata: { restricted_email: 'pro@example.test' } }), NOT_YOURS);
+    await granted(only({ metadata: { restricted_email: ' BUYER@example.test ' } }), 12);
+    await refused(() => { stripeDown = 'promotionCodes'; }, RETRY);
+  });
+
+  await test('20 coupon is checked with the email recorded on the sale, never a top-level one', async () => {
+    const OTHER = 'other@example.test';
+    const run = async (rule, body) => {
+      const h = reset({ now: BEFORE });
+      promos = { SAVE: [promo(rule)] };
+      const res = await call(h, [[CART, 10]], Object.assign({ couponCode: 'SAVE', discount: 12 }, body));
+      return { res, md: stripeCalls.create[0].params.metadata };
+    };
+    const restricted = { metadata: { restricted_email: EMAIL } };
+    for (const field of ['customer_email', 'email']) {
+      // Eligible email only at the top level, another one on the sale: normal price (120 + 13)
+      let r = await run(restricted, { [field]: EMAIL, metadata: { customer_email: OTHER } });
+      expectOk(r.res, 13300);
+      assert.strictEqual(r.md.customer_email, OTHER);
+      assert.strictEqual(r.md.coupon_code, '');
+      // First order: the lookup uses the recorded email
+      r = await run(firstTime, { [field]: EMAIL, metadata: { customer_email: OTHER } });
+      assert.deepStrictEqual(hasOrdersCalls().map((c) => c.url), [HAS_ORDERS_URL + encodeURIComponent(OTHER)]);
+      // Top-level email with none on the sale: nothing to check against, no discount
+      r = await run(restricted, { [field]: EMAIL });
+      expectOk(r.res, 13300);
+      assert.strictEqual(r.md.customer_email, '');
+    }
+    // metadata.email is recorded as customer_email, so it is also the one checked
+    const r = await run(restricted, { metadata: { email: EMAIL } });
+    expectOk(r.res, 12100);
+    assert.strictEqual(r.md.customer_email, EMAIL);
+  });
+
+  await test('21 idempotency key: same request = same key; any changed Stripe parameter = new key', async () => {
+    const h = reset({ now: BEFORE });
+    const address = { line1: '1 Test St', line2: '', city: 'Dublin', postalCode: 'D02', country: 'IE', phone: '0000001', firstName: 'Test', lastName: 'Buyer', method: 'standard' };
+    const meta = { customer_email: EMAIL, customer_name: 'Test Buyer', items_count: 1 };
+    const send = async (addr, md, extra) => {
+      const res = await call(h, [[CART, 1]], Object.assign({ shippingAddress: Object.assign({}, address, addr), metadata: Object.assign({}, meta, md) }, extra));
+      assert.strictEqual(res.statusCode, 200, JSON.stringify(res.body));
+      return stripeCalls.create[stripeCalls.create.length - 1];
+    };
+    const base = await send();
+    // A second later, same data: same key and same parameters (nothing time based or random in them)
+    fakeNow = BEFORE + 1000;
+    const again = await send();
+    assert.strictEqual(again.opts.idempotencyKey, base.opts.idempotencyKey);
+    assert.deepStrictEqual(again.params, base.params);
+    // Fields that never reach Stripe do not change the key
+    assert.strictEqual((await send({}, { items_count: 9 })).opts.idempotencyKey, base.opts.idempotencyKey);
+    const changes = [
+      [{ line1: '2 Test St' }], [{ line2: 'Flat 1' }], [{ city: 'Swords' }], [{ postalCode: 'D04' }],
+      [{ country: 'GB' }], [{ state: 'Leinster' }], [{ phone: '0000002' }],
+      [{}, { customer_name: 'Other Buyer' }], [{}, { customer_email: 'other@example.test' }],
+      // Name taken from the address when metadata has none
+      [{}, { customer_name: undefined }], [{ firstName: 'Other' }, { customer_name: undefined }]
+    ];
+    const keys = [base.opts.idempotencyKey];
+    for (const [addr, md] of changes) {
+      const sent = await send(addr, md);
+      assert.ok(keys.indexOf(sent.opts.idempotencyKey) === -1, 'key reused for ' + JSON.stringify([addr, md]));
+      keys.push(sent.opts.idempotencyKey);
+    }
+    // Next 5-minute window: new key for the same data
+    fakeNow = BEFORE + 300000;
+    assert.notStrictEqual((await send()).opts.idempotencyKey, base.opts.idempotencyKey);
   });
 
   Date.now = realDateNow;
