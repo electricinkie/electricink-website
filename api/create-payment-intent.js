@@ -484,8 +484,8 @@ async function validateAndCalculateTotal(cartItems, shippingAddress = {}, coupon
           } else if (coupon.amount_off) {
             discount = (coupon.amount_off || 0) / 100; // amount_off in cents
           }
-          // Clamp
-          discount = Math.min(Number(discount || 0), subtotal);
+          // Clamp, then round to cents the same way validate-coupon does
+          discount = Number(Math.min(Number(discount || 0), subtotal).toFixed(2));
         }
       }
     } catch (err) {
