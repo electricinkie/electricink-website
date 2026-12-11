@@ -896,30 +896,6 @@ window.appliedDiscount = 0;
   }
 
   /**
-   * After create-payment-intent: true when the server total differs from the total
-   * the customer saw when they clicked. createPaymentIntent() has already put the
-   * server values in the summary, so the next click pays the total on screen.
-   */
-  function serverTotalChanged(shownTotalCents) {
-    const newTotalCents = Math.round(totals.total * 100);
-    if (newTotalCents === shownTotalCents) return false;
-    // Keep the server discount if something recalculates before the next click
-    campaignExtra = totals.campaignExtra || 0;
-    if (window.appliedCoupon && campaignExtra === 0) {
-      window.appliedDiscount = totals.discount;
-      if (totals.discount === 0) showDiscountMessage('This code could not be applied to this order.', 'error');
-    }
-    renderOrderSummary();
-    const msg = `Your order total is now €${(newTotalCents / 100).toFixed(2)}. You have not been charged. Please check the summary and place your order again.`;
-    if (window.toast) {
-      window.toast.error(msg, 8000);
-    } else {
-      showError(msg);
-    }
-    return true;
-  }
-
-  /**
    * Return available shipping options based on subtotal.
    * Amounts are in cents (for Payment Request compatibility).
    */
@@ -1348,9 +1324,6 @@ window.appliedDiscount = 0;
       setLoading(true);
 
       try {
-        // Total on screen when the customer clicked, in cents (read before anything recalculates it)
-        const shownTotalCents = Math.round(totals.total * 100);
-
         // 🔧 FIX: Force update shipping options before payment (safety check)
         debugLog('🔒 Final check before payment...');
         updateShippingOptions();
@@ -1365,12 +1338,6 @@ window.appliedDiscount = 0;
 
         // Same-day refused by the server: stop before charging the card
         if (sameDayWasDowngraded(requestedMethod)) {
-          setLoading(false);
-          return;
-        }
-
-        // Server total differs from what the customer saw: stop before charging the card
-        if (serverTotalChanged(shownTotalCents)) {
           setLoading(false);
           return;
         }
