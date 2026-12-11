@@ -46,6 +46,14 @@ window.appliedDiscount = 0;
   };
   
   let shippingMethod = 'standard'; // 'standard', 'same-day', 'pickup'
+  // True while /api/validate-coupon is in flight; the submit waits for it so the total it
+  // reads is the one the customer sees (the server still decides the price either way).
+  let couponValidating = false;
+  let couponValidationDone = Promise.resolve();
+  // True while the Pay spinner is on: coupon changes are ignored so the total cannot move mid-payment.
+  let submitting = false;
+  // code|email of the last coupon attempt (typed, clicked, Enter or auto-apply); avoids retry loops.
+  let lastCouponTried = '';
   // Method the server actually charged on the last create-payment-intent call.
   // It differs from shippingMethod when a same-day request no longer qualifies.
   let lastChargedShippingMethod = null;
@@ -213,12 +221,9 @@ window.appliedDiscount = 0;
     // Setup discount code
     setupDiscountCode();
     
-    // Setup discount toggle
-    setupDiscountToggle();
+    // Apply the code typed next to the email once the email is valid
+    autoApplyCouponOnEmail();
 
-    // Fill the discount field with the code saved in the cart (not applied)
-    prefillSavedCoupon();
-    
     // Setup form handler
     setupFormHandler();
     // Pré-preencher email do usuário logado (se houver) e bloquear edição
@@ -939,7 +944,18 @@ window.appliedDiscount = 0;
     campaignExtra = totals.campaignExtra || 0;
     if (window.appliedCoupon && campaignExtra === 0) {
       window.appliedDiscount = totals.discount;
-      if (totals.discount === 0) showDiscountMessage('This code could not be applied to this order.', 'error');
+      if (totals.discount === 0) {
+        // Server zeroed the coupon: release it but keep the typed text (a new email can retry)
+        window.appliedCoupon = null;
+        const zeroInput = document.getElementById('discountCode');
+        const zeroBtn = document.getElementById('applyDiscountBtn');
+        if (zeroInput) zeroInput.disabled = false;
+        if (zeroBtn) {
+          zeroBtn.disabled = false;
+          zeroBtn.textContent = 'Apply';
+        }
+        showDiscountMessage('This code could not be applied to this order.', 'error');
+      }
     }
     renderOrderSummary();
     const msg = `Your order total is now €${(newTotalCents / 100).toFixed(2)}. You have not been charged. Please check the summary and place your order again.`;
@@ -1122,6 +1138,7 @@ window.appliedDiscount = 0;
     if (!discountInput || !applyButton) return;
     
     applyButton.addEventListener('click', function() {
+      if (submitting) return;
       // Once a coupon is applied the same button acts as "Remove"
       if (window.appliedCoupon) {
         removeDiscountCode();
@@ -1140,42 +1157,34 @@ window.appliedDiscount = 0;
   }
   
   /**
-   * Setup discount toggle button
+   * Auto-apply the code typed in #discountCode once the email is valid. It only calls
+   * applyDiscountCode with the typed code; the server (/api/validate-coupon) still decides
+   * the price. Silent when the email is not valid yet or there is no code. A rejected
+   * code/email pair is not retried until one of them changes (the Apply button still works).
    */
-  function setupDiscountToggle() {
-    const discountToggle = document.getElementById('discountToggle');
-    const discountInputWrapper = document.getElementById('discountInputWrapper');
-    
-    if (!discountToggle || !discountInputWrapper) return;
-    
-    discountToggle.addEventListener('click', function() {
-      // Toggle visibility
-      if (discountInputWrapper.style.display === 'none') {
-        discountInputWrapper.style.display = 'flex';
-        this.style.display = 'none'; // Hide toggle button
-      }
-    });
-  }
-  
-  /**
-   * Fill #discountCode with the code saved in the cart page. Fill only: it does not call
-   * /api/validate-coupon and never sets window.appliedCoupon / window.appliedDiscount.
-   * The customer presses Apply, which validates as always; the server still decides the price.
-   */
-  function prefillSavedCoupon() {
+  function autoApplyCouponOnEmail() {
     try {
       const discountInput = document.getElementById('discountCode');
-      const discountInputWrapper = document.getElementById('discountInputWrapper');
-      const discountToggle = document.getElementById('discountToggle');
-      if (!discountInput || !discountInputWrapper) return;
-      const saved = String(localStorage.getItem('electricink_saved_coupon') || '')
-        .toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
-      if (!saved || discountInput.value) return;
-      discountInput.value = saved;
-      discountInputWrapper.style.display = 'flex';
-      if (discountToggle) discountToggle.style.display = 'none';
+      const applyBtn = document.getElementById('applyDiscountBtn');
+      const emailInput = document.querySelector('#email');
+      if (!discountInput || !applyBtn || !emailInput) return;
+      const tryApply = function() {
+        const code = discountInput.value.trim().toUpperCase();
+        if (!code) return;
+        if (submitting || window.appliedCoupon || couponValidating || discountInput.disabled || applyBtn.disabled) return;
+        if (!emailInput.value.trim() || !emailInput.checkValidity()) return;
+        const key = code + '|' + emailInput.value.trim();
+        if (key === lastCouponTried) return;
+        applyDiscountCode(code);
+      };
+      emailInput.addEventListener('change', tryApply);
+      emailInput.addEventListener('blur', tryApply);
+      // change fires when the field loses focus or Enter is pressed, not on every key
+      discountInput.addEventListener('input', function() { lastCouponTried = ''; });
+      discountInput.addEventListener('change', tryApply);
+      tryApply();
     } catch (error) {
-      console.error('Error loading saved coupon:', error);
+      console.error('Error auto-applying coupon:', error);
     }
   }
 
@@ -1235,6 +1244,13 @@ window.appliedDiscount = 0;
       return;
     }
 
+    // One validation at a time (Enter, click and auto-apply can overlap)
+    if (submitting || couponValidating) return;
+    couponValidating = true;
+    lastCouponTried = code + '|' + email.trim();
+    let releaseValidation;
+    couponValidationDone = new Promise(function(resolve) { releaseValidation = resolve; });
+
     // Get current subtotal
     const currentSubtotal = calculateSubtotal();
 
@@ -1248,7 +1264,8 @@ window.appliedDiscount = 0;
       const response = await fetch('/api/validate-coupon', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: code, email: email, subtotal: currentSubtotal })
+        body: JSON.stringify({ code: code, email: email, subtotal: currentSubtotal }),
+        signal: AbortSignal.timeout(8000)
       });
 
       const result = await response.json();
@@ -1261,24 +1278,6 @@ window.appliedDiscount = 0;
         calculateTotals();
         renderOrderSummary();
 
-        // ===== UPDATE PAYMENT REQUEST (WALLETS) =====
-        // Atualizar total do Apple/Google Pay quando cupom aplicado
-        if (window.paymentRequest && window.totals) {
-          const totalCents = Math.round(window.totals.total * 100);
-          try {
-            window.paymentRequest.update({
-              total: {
-                label: 'Total',
-                amount: totalCents
-              }
-            });
-            console.log('✅ Payment Request updated with coupon discount');
-          } catch (error) {
-            console.warn('⚠️ Could not update Payment Request:', error.message);
-          }
-        }
-        // ===== FIM UPDATE PAYMENT REQUEST =====
-
         // Lock the input and turn the button into "Remove"
         if (discountInput) discountInput.disabled = true;
         if (applyBtn) {
@@ -1288,7 +1287,9 @@ window.appliedDiscount = 0;
 
         debugLog('[COUPON] Applied:', result.coupon && result.coupon.code, '- Discount:', result.discount);
       } else {
-        showDiscountMessage((result && result.message) || 'Invalid coupon', 'error');
+        showDiscountMessage(response.status === 429
+          ? 'Too many attempts. Please try again in a minute.'
+          : ((result && result.message) || 'Invalid coupon'), 'error');
         window.appliedCoupon = null;
         window.appliedDiscount = 0;
         if (applyBtn) {
@@ -1305,6 +1306,9 @@ window.appliedDiscount = 0;
       }
       window.appliedCoupon = null;
       window.appliedDiscount = 0;
+    } finally {
+      couponValidating = false;
+      releaseValidation();
     }
   }
   
@@ -1404,6 +1408,28 @@ window.appliedDiscount = 0;
       try {
         // Total on screen when the customer clicked, in cents (read before anything recalculates it)
         const shownTotalCents = Math.round(totals.total * 100);
+
+        // A coupon still being validated would change the total after the click: wait for it,
+        // then stop if the screen changed so the customer pays the total they see
+        if (couponValidating) {
+          const typedCoupon = (document.getElementById('discountCode') || { value: '' }).value.trim();
+          await couponValidationDone;
+          if (Math.round(totals.total * 100) !== shownTotalCents) {
+            const updMsg = 'Your order total has been updated. Please check the summary and place your order again.';
+            if (window.toast) {
+              window.toast.error(updMsg, 8000);
+            } else {
+              showError(updMsg);
+            }
+            setLoading(false);
+            return;
+          }
+          // Validation ended without applying the typed code: the error is already shown in the field
+          if (typedCoupon && !window.appliedCoupon) {
+            setLoading(false);
+            return;
+          }
+        }
 
         // 🔧 FIX: Force update shipping options before payment (safety check)
         debugLog('🔒 Final check before payment...');
@@ -1862,6 +1888,7 @@ window.appliedDiscount = 0;
   // ============================================
   
   function setLoading(isLoading) {
+    submitting = isLoading;
     if (!elements.submitBtn) return;
 
     elements.submitBtn.disabled = isLoading;
