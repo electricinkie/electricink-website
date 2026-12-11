@@ -1260,12 +1260,16 @@ window.appliedDiscount = 0;
       applyBtn.textContent = 'Validating...';
     }
 
+    // AbortSignal.timeout is missing on Safari < 16, so use AbortController + setTimeout
+    let couponTimer;
     try {
+      const couponAbort = new AbortController();
+      couponTimer = setTimeout(function() { couponAbort.abort(); }, 8000);
       const response = await fetch('/api/validate-coupon', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: code, email: email, subtotal: currentSubtotal }),
-        signal: AbortSignal.timeout(8000)
+        signal: couponAbort.signal
       });
 
       const result = await response.json();
@@ -1307,6 +1311,7 @@ window.appliedDiscount = 0;
       window.appliedCoupon = null;
       window.appliedDiscount = 0;
     } finally {
+      clearTimeout(couponTimer);
       couponValidating = false;
       releaseValidation();
     }
