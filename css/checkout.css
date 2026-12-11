@@ -235,42 +235,6 @@ body {
 
 /* ────────── Stripe Elements ────────── */
 
-/* Payment Methods Accepted */
-.payment-methods-accepted {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  background: rgba(67, 189, 171, 0.04);
-  border: 1px solid rgba(67, 189, 171, 0.15);
-  border-radius: 8px;
-  margin-bottom: 20px;
-}
-
-.payment-label {
-  font-family: 'Montserrat', sans-serif;
-  font-size: 13px;
-  font-weight: 600;
-  color: #666666;
-}
-
-.payment-icons {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.payment-icon {
-  height: 28px;
-  width: auto;
-  max-width: 50px;
-  object-fit: contain;
-  border-radius: 4px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-  background: #FFFFFF;
-  padding: 4px 6px;
-}
-
 #card-element {
   padding: 15px 18px;
   background: #FFFFFF;
@@ -1293,19 +1257,16 @@ body {
 }
 
 /* Discount Code Section */
-.discount-code-section {
-  margin-top: 24px;
-  padding-top: 24px;
-  border-top: 1px solid #E5E5E5;
-}
-
 .discount-input-wrapper {
   display: flex;
   gap: 8px;
 }
 
-.discount-input {
+/* .form-group prefix: needed to beat the generic ".form-group input" rule */
+.form-group .discount-input {
   flex: 1;
+  width: auto;
+  min-width: 0;
   height: 48px;
   padding: 0 16px;
   font-family: 'Montserrat', sans-serif;
@@ -1313,19 +1274,21 @@ body {
   border: 1px solid #E5E5E5;
   border-radius: 8px;
   outline: none;
+  box-shadow: none;
   transition: border-color 0.2s ease;
 }
 
-.discount-input:focus {
+.form-group .discount-input:focus {
   border-color: #FFA300;
+  box-shadow: none;
 }
 
-.discount-input::placeholder {
+.form-group .discount-input::placeholder {
   color: #999999;
 }
 
 @media (max-width: 640px) {
-  .discount-input {
+  .form-group .discount-input {
     font-size: 16px; /* Prevent zoom on iOS */
   }
 }
@@ -1599,36 +1562,6 @@ body {
   line-height: 1.4;
 }
 
-/* Trust Badges */
-.checkout-trust-badges {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 16px;
-  padding: 24px;
-  background: linear-gradient(135deg, rgba(67, 189, 171, 0.03) 0%, rgba(67, 189, 171, 0.01) 100%);
-  border: 1px solid rgba(67, 189, 171, 0.15);
-  border-radius: 12px;
-  margin-bottom: 24px;
-}
-
-.trust-badge {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.trust-badge svg {
-  flex-shrink: 0;
-}
-
-.trust-badge span {
-  font-family: 'Montserrat', sans-serif;
-  font-size: 13px;
-  font-weight: 500;
-  color: #1A1A1A;
-  line-height: 1.3;
-}
-
 /* Summary Header with Edit Link */
 .summary-header {
   display: flex;
@@ -1664,67 +1597,8 @@ body {
   height: 16px;
 }
 
-/* Discount Toggle Button */
-.discount-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 14px 16px;
-  font-family: 'Montserrat', sans-serif;
-  font-size: 14px;
-  font-weight: 600;
-  color: #FFA300;
-  background: rgba(255, 163, 0, 0.06);
-  border: 1px dashed #FFA300;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  text-align: left;
-}
-
-.discount-toggle:hover {
-  background: rgba(255, 163, 0, 0.12);
-  border-style: solid;
-}
-
-.discount-toggle svg {
-  flex-shrink: 0;
-}
-
-.discount-input-wrapper {
-  margin-top: 12px;
-  animation: slideDown 0.3s ease;
-}
-
-@keyframes slideDown {
-  from {
-    opacity: 0;
-    transform: translateY(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 /* Mobile Responsive */
 @media (max-width: 768px) {
-  .checkout-trust-badges {
-    grid-template-columns: 1fr;
-    gap: 12px;
-    padding: 20px;
-  }
-  
-  .trust-badge {
-    font-size: 12px;
-  }
-  
-  .trust-badge svg {
-    width: 18px;
-    height: 18px;
-  }
-  
   .input-hint {
     font-size: 12px;
   }
@@ -1737,26 +1611,6 @@ body {
   
   .edit-cart-link {
     align-self: flex-end;
-  }
-  
-  .payment-methods-accepted {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 12px;
-  }
-  
-  .payment-label {
-    font-size: 12px;
-  }
-  
-  .payment-icons {
-    max-width: 150px;
-  }
-  
-  .payment-icon {
-    width: 36px;
-    height: 24px;
   }
   
   .checkbox-label {
